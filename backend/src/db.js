@@ -1,79 +1,173 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import pg from 'pg';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { config } from './config.js';
 import { sampleMedicines } from './seed/medicines.js';
 import { checkPasswordPolicy, validateRegistration } from './validation.js';
 
-function seedMedicines(db) {
-  if (db.prepare('SELECT COUNT(*) AS n FROM medicines').get().n > 0) return;
-  const insert = db.prepare(`INSERT INTO medicines (id, brand, formula, strength, form, manufacturer, pack, price)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const m of sampleMedicines) insert.run(m.id, m.brand, m.formula, m.strength, m.form, m.manufacturer, m.pack, m.price);
+const { Pool } = pg;
+
+// ---------------------------------------------------------------------------
+// Pool singleton – lazy, so the URL is read after dotenv has loaded.
+// Tests call overridePool() to redirect to TEST_DATABASE_URL before any query runs.
+// ---------------------------------------------------------------------------
+let _pool = null;
+
+function getPool() {
+  if (!_pool) {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env and configure it.');
+    _pool = new Pool({ connectionString: url });
+  }
+  return _pool;
 }
 
-/**
- * Creates the doctor account from DOCTOR_NAME / DOCTOR_EMAIL / DOCTOR_PASSWORD in .env if it
- * does not exist yet. Public registration only creates patients, so this is how a doctor is
- * provisioned. The password is hashed with bcrypt and never stored in plaintext.
- */
-export function ensureDoctorAccount(db, env = process.env, rounds = config.bcryptRounds) {
-  const { DOCTOR_NAME: name = 'Doctor', DOCTOR_EMAIL: email, DOCTOR_PASSWORD: password } = env;
-  if (!email || !password) return { created: false, reason: 'not-configured' };
-  const { ok, errors, values } = validateRegistration({ name, email, password });
-  if (!ok) throw new Error(`Invalid doctor account in .env: ${Object.values(errors).join(' ')}`);
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(values.email)) return { created: false, reason: 'exists' };
-  db.prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'doctor')")
-    .run(values.name, values.email, bcrypt.hashSync(values.password, rounds));
-  return { created: true, email: values.email };
+/** Replace the pool (used by tests to point at TEST_DATABASE_URL). */
+export function overridePool(connectionString) {
+  if (_pool) _pool.end().catch(() => {}); // best-effort close of old pool
+  _pool = new Pool({ connectionString });
 }
 
-// Fictional accounts and records used ONLY by the automated tests (sampleData: true).
-// A normal database starts empty: people create their own accounts on the Register page.
+/** Run a single parameterised query. */
+export function query(text, params) {
+  return getPool().query(text, params);
+}
+
+/** Run fn(client) inside a BEGIN / COMMIT / ROLLBACK transaction. */
+export async function withTransaction(fn) {
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Drain and close the pool (call at process exit or after each test file). */
+export async function closePool() {
+  if (_pool) {
+    const p = _pool;
+    _pool = null;
+    await p.end();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Schema
+// ---------------------------------------------------------------------------
+const schemaPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)), '..', 'database', 'schema.sql',
+);
+
+/** Apply database/schema.sql to the current database. Safe to run more than once. */
+export async function initSchema() {
+  await query(readFileSync(schemaPath, 'utf8'));
+}
+
+// ---------------------------------------------------------------------------
+// Seed helpers
+// ---------------------------------------------------------------------------
+
+/** Insert medicine catalogue rows idempotently, then advance the identity sequence. */
+export async function seedMedicines() {
+  for (const m of sampleMedicines) {
+    await query(
+      `INSERT INTO medicines (id, brand, formula, strength, form, manufacturer, pack, price)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT DO NOTHING`,
+      [m.id, m.brand, m.formula, m.strength, m.form, m.manufacturer, m.pack, m.price],
+    );
+  }
+  // Fix the identity sequence so future auto-generated ids don't collide.
+  await query(
+    `SELECT setval(pg_get_serial_sequence('medicines','id'),
+       COALESCE((SELECT MAX(id) FROM medicines), 0), true)`,
+  );
+}
+
+// TEST_ACCOUNTS: fictional credentials used only by the automated test suite.
+// A production database starts empty; people create their own accounts on the Register page.
 export const TEST_ACCOUNTS = Object.freeze({
-  patient: { name: 'Ali Khan', email: 'patient@example.com', password: 'PatientPass1', role: 'patient' },
-  otherPatient: { name: 'Zara Ahmed', email: 'other.patient@example.com', password: 'OtherPatient1', role: 'patient' },
-  doctor: { name: 'Dr Sara Malik', email: 'doctor@example.com', password: 'DoctorPass1', role: 'doctor' },
+  patient:      { name: 'Ali Khan',      email: 'patient@example.com',       password: 'PatientPass1',  role: 'patient' },
+  otherPatient: { name: 'Zara Ahmed',    email: 'other.patient@example.com', password: 'OtherPatient1', role: 'patient' },
+  doctor:       { name: 'Dr Sara Malik', email: 'doctor@example.com',        password: 'DoctorPass1',   role: 'doctor'  },
 });
 
-function seedTestData(db, rounds) {
-  if (db.prepare('SELECT COUNT(*) AS n FROM users').get().n > 0) return;
-  const insertUser = db.prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)');
-  const insertReview = db.prepare('INSERT INTO review_requests (patient_id, medicine_id, internal_note) VALUES (?, ?, ?)');
-  const insertRequest = db.prepare(`INSERT INTO medicine_requests (owner_id, medicine, category, quantity, notes, status, request_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  const ids = {};
-  for (const [key, user] of Object.entries(TEST_ACCOUNTS)) {
-    if (checkPasswordPolicy(user.password)) throw new Error(`Test account ${key} breaks the password policy`);
-    ids[key] = Number(insertUser.run(user.name, user.email, bcrypt.hashSync(user.password, rounds), user.role).lastInsertRowid);
-  }
-  insertReview.run(ids.patient, 1, 'Intake: confirm formulation before discussing options.');
-  insertReview.run(ids.otherPatient, 8, 'Second patient record for ownership testing.');
-  insertRequest.run(ids.patient, 'Paracetamol', 'Painkiller', 1, '', 'Delivered', '2026-10-01');
-  insertRequest.run(ids.patient, 'Omeprazole', 'Stomach/Acid', 2, '', 'Approved', '2026-10-02');
-  insertRequest.run(ids.patient, 'Cetirizine', 'Allergy', 1, '', 'Dispatched', '2026-10-03');
-  insertRequest.run(ids.otherPatient, 'Amoxicillin', 'Antibiotic', 1, 'Record owned by another patient.', 'Pending', '2026-10-04');
+/** Seed test accounts and sample records. No-op if any users already exist. */
+export async function seedTestData(bcryptRounds = config.bcryptRounds) {
+  const { rows } = await query('SELECT COUNT(*)::int AS n FROM users');
+  if (rows[0].n > 0) return;
+
+  await withTransaction(async (client) => {
+    const ids = {};
+    for (const [key, user] of Object.entries(TEST_ACCOUNTS)) {
+      if (checkPasswordPolicy(user.password)) {
+        throw new Error(`Test account "${key}" breaks the password policy`);
+      }
+      const { rows: r } = await client.query(
+        "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id",
+        [user.name, user.email, await bcrypt.hash(user.password, bcryptRounds), user.role],
+      );
+      ids[key] = r[0].id;
+    }
+
+    await client.query(
+      'INSERT INTO review_requests (patient_id, medicine_id, internal_note) VALUES ($1,$2,$3)',
+      [ids.patient, 1, 'Intake: confirm formulation before discussing options.'],
+    );
+    await client.query(
+      'INSERT INTO review_requests (patient_id, medicine_id, internal_note) VALUES ($1,$2,$3)',
+      [ids.otherPatient, 8, 'Second patient record for ownership testing.'],
+    );
+
+    for (const [owner, medicine, category, qty, notes, status, date] of [
+      [ids.patient,      'Paracetamol', 'Painkiller',   1, '',                               'Delivered', '2026-10-01'],
+      [ids.patient,      'Omeprazole',  'Stomach/Acid', 2, '',                               'Approved',  '2026-10-02'],
+      [ids.patient,      'Cetirizine',  'Allergy',      1, '',                               'Dispatched','2026-10-03'],
+      [ids.otherPatient, 'Amoxicillin', 'Antibiotic',   1, 'Record owned by another patient.','Pending',  '2026-10-04'],
+    ]) {
+      await client.query(
+        `INSERT INTO medicine_requests
+           (owner_id, medicine, category, quantity, notes, status, request_date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [owner, medicine, category, qty, notes, status, date],
+      );
+    }
+  });
 }
 
+// ---------------------------------------------------------------------------
+// Doctor provisioning
+// ---------------------------------------------------------------------------
+
 /**
- * Opens (or creates) the SQLite database and applies database/schema.sql.
- * Pass ':memory:' and { sampleData: true } for an isolated, pre-filled test database.
+ * Creates the doctor account from DOCTOR_* env vars if it does not exist yet.
+ * Public sign-up only creates patients; this is how a doctor is provisioned.
  */
-export function openDatabase(file = config.dbFile, { bcryptRounds = config.bcryptRounds, sampleData = false, env = process.env } = {}) {
-  if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(readFileSync(config.schemaFile, 'utf8'));
-  db.exec('BEGIN');
-  try {
-    seedMedicines(db);
-    if (sampleData) seedTestData(db, bcryptRounds);
-    else ensureDoctorAccount(db, env, bcryptRounds);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-  return db;
+export async function ensureDoctorAccount(env = process.env, rounds = config.bcryptRounds) {
+  const { DOCTOR_NAME: name = 'Doctor', DOCTOR_EMAIL: email, DOCTOR_PASSWORD: password } = env;
+  if (!email || !password) return { created: false, reason: 'not-configured' };
+
+  const { ok, errors, values } = validateRegistration({ name, email, password });
+  if (!ok) throw new Error(`Invalid doctor account in .env: ${Object.values(errors).join(' ')}`);
+
+  const { rows } = await query(
+    'SELECT 1 FROM users WHERE lower(email) = lower($1)', [values.email],
+  );
+  if (rows.length > 0) return { created: false, reason: 'exists' };
+
+  // SECURITY: Hash before storing; the plaintext password is never written anywhere.
+  await query(
+    "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,'doctor')",
+    [values.name, values.email, await bcrypt.hash(values.password, rounds)],
+  );
+  return { created: true, email: values.email };
 }

@@ -15,8 +15,8 @@ test('patient sees only own review requests and no internal notes', async () => 
   assert.equal(res.status, 200);
   assert.equal(res.data.requests.length, 1);
   for (const request of res.data.requests) {
-    assert.equal('internalNote' in request, false);
-    assert.equal('maskedEmail' in request, false);
+    assert.equal('internalNote'  in request, false);
+    assert.equal('maskedEmail'   in request, false);
   }
 });
 
@@ -33,7 +33,10 @@ test('doctor sees all requests with masked contact and internal notes', async ()
 test('patient submits a review request; it is stored and retrievable', async () => {
   const created = await api.call('POST', '/api/reviews', { token: patient, body: { medicineId: 4, patientId: 999 } });
   assert.equal(created.status, 201);
-  const row = api.db.prepare('SELECT patient_id, medicine_id, status FROM review_requests WHERE id = ?').get(created.data.id);
+  const { rows: [row] } = await api.query(
+    'SELECT patient_id, medicine_id, status FROM review_requests WHERE id = $1',
+    [created.data.id],
+  );
   assert.equal(row.medicine_id, 4);
   assert.equal(row.status, 'pending');
   const me = await api.call('GET', '/api/auth/me', { token: patient });
@@ -43,7 +46,7 @@ test('patient submits a review request; it is stored and retrievable', async () 
 });
 
 test('invalid medicine ids are rejected by server-side validation', async () => {
-  for (const medicineId of ['4', 0, -1, 4.5, 9999, null, "1 OR 1=1"]) {
+  for (const medicineId of ['4', 0, -1, 4.5, 9999, null, '1 OR 1=1']) {
     const res = await api.call('POST', '/api/reviews', { token: patient, body: { medicineId } });
     assert.equal(res.status, 400, String(medicineId));
   }
@@ -52,7 +55,8 @@ test('invalid medicine ids are rejected by server-side validation', async () => 
 test('ROLE: a patient cannot record a doctor decision (403) and nothing changes', async () => {
   const res = await api.call('PATCH', '/api/reviews/1', { token: patient, body: { decision: 'reviewed', note: 'self-approved' } });
   assert.equal(res.status, 403);
-  assert.equal(api.db.prepare('SELECT status FROM review_requests WHERE id = 1').get().status, 'pending');
+  const { rows: [r] } = await api.query('SELECT status FROM review_requests WHERE id = $1', [1]);
+  assert.equal(r.status, 'pending');
 });
 
 test('ROLE: a doctor cannot submit a patient review request (403)', async () => {
@@ -69,8 +73,13 @@ test('doctor decision is validated, saved once, and visible to the patient', asy
 
   const ok = await api.call('PATCH', '/api/reviews/1', { token: doctor, body: { decision: 'reviewed', note: '  <script>alert(1)</script>  ' } });
   assert.equal(ok.status, 200);
-  const stored = api.db.prepare('SELECT status, internal_note FROM review_requests WHERE id = 1').get();
-  assert.deepEqual({ ...stored }, { status: 'reviewed', internal_note: '<script>alert(1)</script>' });
+  const { rows: [stored] } = await api.query(
+    'SELECT status, internal_note FROM review_requests WHERE id = $1', [1],
+  );
+  assert.deepEqual(
+    { status: stored.status, internal_note: stored.internal_note },
+    { status: 'reviewed', internal_note: '<script>alert(1)</script>' },
+  );
 
   const again = await api.call('PATCH', '/api/reviews/1', { token: doctor, body: { decision: 'discussion', note: 'change' } });
   assert.equal(again.status, 409);
@@ -80,8 +89,12 @@ test('doctor decision is validated, saved once, and visible to the patient', asy
 
 test('another patient cannot see the first patient\'s review requests', async () => {
   const res = await api.call('GET', '/api/reviews', { token: other });
-  const me = await api.call('GET', '/api/auth/me', { token: other });
-  const ownerIds = api.db.prepare('SELECT id FROM review_requests WHERE patient_id = ?').all(me.data.user.id).map(r => r.id);
+  const me  = await api.call('GET', '/api/auth/me', { token: other });
+  const { rows } = await api.query(
+    'SELECT id FROM review_requests WHERE patient_id = $1',
+    [me.data.user.id],
+  );
+  const ownerIds = rows.map(r => r.id);
   assert.deepEqual(res.data.requests.map(r => r.id).sort(), ownerIds.sort());
 });
 

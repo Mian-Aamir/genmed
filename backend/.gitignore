@@ -1,2 +1,3 @@
 # Local SQLite database (recreate with: npm run db:reset)
 data/
+.env

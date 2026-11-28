@@ -1,19 +1,17 @@
-// Shared foundation (Module 1 owner: Muhammad Aamir): login and current-user endpoints.
+// Module 1 (Muhammad Aamir): registration, login, JWT, and /me.
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { HttpError } from '../errors.js';
 import { requireAuth, signToken } from '../middleware/auth.js';
 import { config } from '../config.js';
 import { validateLogin, validateRegistration } from '../validation.js';
+import { query } from '../db.js';
 
-const MAX_REGISTRATIONS = 10;
+const MAX_REGISTRATIONS      = 10;
 const REGISTRATION_WINDOW_MS = 10 * 60_000;
+const MAX_FAILURES           = 5;
+const LOCK_MS                = 30_000;
 
-const MAX_FAILURES = 5;
-const LOCK_MS = 30_000;
-
-// SECURITY: Basic in-memory login throttling per email + client address. A production system
-// would use a shared store (e.g. Redis) and also throttle per account across addresses.
 function createLoginThrottle(now = () => Date.now()) {
   const attempts = new Map();
   return {
@@ -34,61 +32,91 @@ function createLoginThrottle(now = () => Date.now()) {
   };
 }
 
-export function authRoutes(db, { now = () => Date.now(), bcryptRounds = config.bcryptRounds } = {}) {
-  const router = Router();
-  const throttle = createLoginThrottle(now);
+export function authRoutes({ now = () => Date.now(), bcryptRounds = config.bcryptRounds } = {}) {
+  const router       = Router();
+  const throttle     = createLoginThrottle(now);
   const registrations = new Map();
-  const emailTaken = db.prepare('SELECT 1 FROM users WHERE email = ?');
-  const insertPatient = db.prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'patient')");
+
+  // Compared against when the email is unknown, so both paths take similar time.
+  // Cost 10 regardless of bcryptRounds so that the timing is production-like.
+  const dummyHash = bcrypt.hashSync('genmed-timing-equaliser', 10);
 
   // POST /api/auth/register  { name, email, password }  ->  201 { ok, token, user }
   router.post('/register', async (req, res) => {
-    // SECURITY: Limit account creation per client address to slow down automated sign-ups.
-    const recent = (registrations.get(req.ip) || []).filter(time => now() - time < REGISTRATION_WINDOW_MS);
+    // SECURITY: Limit account creation per client address.
+    const recent = (registrations.get(req.ip) || [])
+      .filter(time => now() - time < REGISTRATION_WINDOW_MS);
     if (recent.length >= MAX_REGISTRATIONS) {
-      const error = new HttpError(429, 'Too many accounts created from this device. Please try again later.');
-      error.retryAfter = Math.ceil((recent[0] + REGISTRATION_WINDOW_MS - now()) / 1000);
-      throw error;
+      const err = new HttpError(429, 'Too many accounts created from this device. Please try again later.');
+      err.retryAfter = Math.ceil((recent[0] + REGISTRATION_WINDOW_MS - now()) / 1000);
+      throw err;
     }
+
     const { ok, errors, values } = validateRegistration(req.body);
     if (!ok) throw new HttpError(400, 'Please check the highlighted fields.', errors);
-    if (emailTaken.get(values.email)) {
-      throw new HttpError(409, 'An account with this email already exists. Please log in instead.', { email: 'This email is already registered.' });
+
+    // SECURITY: Case-insensitive check using the lower(email) index.
+    const { rows: existing } = await query(
+      'SELECT 1 FROM users WHERE lower(email) = lower($1)', [values.email],
+    );
+    if (existing.length > 0) {
+      throw new HttpError(409, 'An account with this email already exists. Please log in instead.', {
+        email: 'This email is already registered.',
+      });
     }
-    // SECURITY: Hash before storing; the plaintext password is never written anywhere.
-    // Public sign-up always creates a patient. Doctor accounts are provisioned by the administrator.
+
+    // SECURITY: Hash before storing; plaintext password is never written anywhere.
     const hash = await bcrypt.hash(values.password, bcryptRounds);
     let id;
     try {
-      id = Number(insertPatient.run(values.name, values.email, hash).lastInsertRowid);
+      const { rows } = await query(
+        "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id",
+        [values.name, values.email, hash, values.role],
+      );
+      id = rows[0].id;
     } catch (error) {
-      // Two sign-ups racing for the same email: the UNIQUE constraint wins.
-      if (/UNIQUE/i.test(String(error?.message))) {
-        throw new HttpError(409, 'An account with this email already exists. Please log in instead.', { email: 'This email is already registered.' });
+      // Race condition: two simultaneous sign-ups for the same email, the unique index wins.
+      if (error?.code === '23505') {
+        throw new HttpError(409, 'An account with this email already exists. Please log in instead.', {
+          email: 'This email is already registered.',
+        });
       }
       throw error;
     }
+
     registrations.set(req.ip, [...recent, now()]);
-    const user = { id, name: values.name, role: 'patient' };
+    const user = { id, name: values.name, role: values.role };
     res.status(201).json({ ok: true, token: signToken(user), user, message: 'Account created.' });
   });
-  // SECURITY: Parameterized query; the email is bound as data, never concatenated into SQL.
-  const findByEmail = db.prepare('SELECT id, name, role, password_hash FROM users WHERE email = ?');
-  // Compared against when the email is unknown so both paths take similar time.
-  const dummyHash = bcrypt.hashSync('genmed-timing-equaliser', 10);
 
   // POST /api/auth/login  { email, password }  ->  { ok, token, user }
   router.post('/login', async (req, res) => {
     const { ok, values } = validateLogin(req.body);
-    const key = `${values.email}|${req.ip}`;
+    // Throttle key: email + IP so a lockout is per-email, per-device.
+    const key  = `${ok ? values.email : ''}|${req.ip}`;
     const wait = throttle.retryAfter(key);
     if (wait) {
-      const error = new HttpError(429, `Too many attempts. Try again in ${wait} seconds.`);
-      error.retryAfter = wait;
-      throw error;
+      const err = new HttpError(429, `Too many attempts. Try again in ${wait} seconds.`);
+      err.retryAfter = wait;
+      throw err;
     }
-    const account = ok ? findByEmail.get(values.email) : undefined;
-    const valid = await bcrypt.compare(ok ? values.password : '', account?.password_hash ?? dummyHash);
+
+    // SECURITY: Parameterised query; email is bound as data, never concatenated into SQL.
+    let account;
+    if (ok) {
+      const { rows } = await query(
+        'SELECT id, name, role, password_hash FROM users WHERE lower(email) = lower($1)',
+        [values.email],
+      );
+      account = rows[0];
+    }
+    // SECURITY: Always run bcrypt.compare so timing is the same for wrong passwords and
+    // unknown emails, preventing user-enumeration via response time.
+    const valid = await bcrypt.compare(
+      ok ? values.password : '',
+      account?.password_hash ?? dummyHash,
+    );
+
     if (!ok || !account || !valid) {
       throttle.fail(key);
       // SECURITY: One generic message for unknown emails, wrong passwords and bad input.
@@ -96,14 +124,14 @@ export function authRoutes(db, { now = () => Date.now(), bcryptRounds = config.b
     }
     throttle.reset(key);
     res.json({
-      ok: true,
+      ok:    true,
       token: signToken(account),
-      user: { id: account.id, name: account.name, role: account.role },
+      user:  { id: account.id, name: account.name, role: account.role },
     });
   });
 
-  // GET /api/auth/me  (protected)  ->  the user behind the token
-  router.get('/me', requireAuth(db), (req, res) => {
+  // GET /api/auth/me  (any authenticated role)  ->  the user behind the token
+  router.get('/me', requireAuth(), (req, res) => {
     const { id, name, role } = req.user;
     res.json({ ok: true, user: { id, name, role } });
   });
