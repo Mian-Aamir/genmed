@@ -69,9 +69,12 @@ export function authRoutes({ now = () => Date.now(), bcryptRounds = config.bcryp
     const hash = await bcrypt.hash(values.password, bcryptRounds);
     let id;
     try {
+      // SECURITY: Public sign-up always creates a patient. The role is fixed in SQL and any
+      // role field sent by the client is ignored. Doctors are only provisioned from .env at
+      // startup (ensureDoctorAccount in db.js).
       const { rows } = await query(
-        "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id",
-        [values.name, values.email, hash, values.role],
+        "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,'patient') RETURNING id",
+        [values.name, values.email, hash],
       );
       id = rows[0].id;
     } catch (error) {
@@ -85,7 +88,7 @@ export function authRoutes({ now = () => Date.now(), bcryptRounds = config.bcryp
     }
 
     registrations.set(req.ip, [...recent, now()]);
-    const user = { id, name: values.name, role: values.role };
+    const user = { id, name: values.name, role: 'patient' };
     res.status(201).json({ ok: true, token: signToken(user), user, message: 'Account created.' });
   });
 

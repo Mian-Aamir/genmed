@@ -15,11 +15,25 @@ const { Pool } = pg;
 // ---------------------------------------------------------------------------
 let _pool = null;
 
+// SECURITY / AVAILABILITY: pg emits 'error' on the Pool when an *idle* client loses its
+// connection (PostgreSQL restarted, network drop, idle timeout). An EventEmitter 'error'
+// with no listener throws and kills the whole Node process, dropping every open HTTP
+// connection. Log a short message (no connection string) and let the pool reconnect.
+export function handlePoolError(error) {
+  console.error('[genmed-api] PostgreSQL idle client error:', error?.code || error?.message || 'unknown');
+}
+
+function createPool(connectionString) {
+  const pool = new Pool({ connectionString });
+  pool.on('error', handlePoolError);
+  return pool;
+}
+
 function getPool() {
   if (!_pool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env and configure it.');
-    _pool = new Pool({ connectionString: url });
+    _pool = createPool(url);
   }
   return _pool;
 }
@@ -27,8 +41,11 @@ function getPool() {
 /** Replace the pool (used by tests to point at TEST_DATABASE_URL). */
 export function overridePool(connectionString) {
   if (_pool) _pool.end().catch(() => {}); // best-effort close of old pool
-  _pool = new Pool({ connectionString });
+  _pool = createPool(connectionString);
 }
+
+/** The live pool (exposed for tests). */
+export const currentPool = () => getPool();
 
 /** Run a single parameterised query. */
 export function query(text, params) {

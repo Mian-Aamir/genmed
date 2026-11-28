@@ -39,18 +39,15 @@ export function checkPasswordPolicy(password, email = '') {
   return '';
 }
 
-export const ALLOWED_ROLES = Object.freeze(['patient', 'doctor']);
-
+// SECURITY: Registration never reads or returns a role. Public sign-up always creates a
+// patient (routes/auth.js); doctors are provisioned only from .env at startup. Any extra
+// fields in the body (role, isAdmin, ...) are ignored because only the fields below are read.
 export function validateRegistration(body) {
   const input = isObject(body) ? body : {};
   // Collapse repeated inner spaces so "Ali   Khan" is stored as "Ali Khan".
   const name = typeof input.name === 'string' ? input.name.trim().replace(/\s+/g, ' ') : '';
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
   const password = typeof input.password === 'string' ? input.password : '';
-  // Role: 'patient' is the default if the field is absent (undefined). Any non-string value,
-  // an empty string, or an unknown string is caught by the ALLOWED_ROLES check below.
-  const role = input.role === undefined ? 'patient'
-    : (typeof input.role === 'string' ? input.role.trim().toLowerCase() : '');
   const errors = {};
   if (!name) errors.name = 'Full name is required.';
   else if (name.length < 3 || name.length > 80) errors.name = 'Full name must be between 3 and 80 characters.';
@@ -58,8 +55,7 @@ export function validateRegistration(body) {
   if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) errors.email = 'Enter a valid email address.';
   const passwordError = checkPasswordPolicy(password, email);
   if (passwordError) errors.password = passwordError;
-  if (!ALLOWED_ROLES.includes(role)) errors.role = 'Please select a valid role (Patient or Doctor).';
-  return result(errors, { name, email, password, role });
+  return result(errors, { name, email, password });
 }
 
 // Module 2: Submit Medicine Request (same rules as frontend/src/services/requestValidation.js).

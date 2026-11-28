@@ -2,6 +2,13 @@ import { config } from './config.js';
 import { initSchema, seedMedicines, ensureDoctorAccount, closePool, query } from './db.js';
 import { createApp } from './app.js';
 
+// AVAILABILITY: Express 5 already forwards rejected promises from async route handlers to
+// errorHandler. This is a last-resort net for any other promise rejection (timers, event
+// callbacks): log it on the server and keep serving instead of letting Node exit.
+process.on('unhandledRejection', (reason) => {
+  console.error('[genmed-api] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+});
+
 (async () => {
   try {
     await initSchema();
@@ -24,8 +31,16 @@ import { createApp } from './app.js';
     }
 
     const app = createApp();
-    app.listen(config.port, '127.0.0.1', () => {
-      console.log(`[genmed-api] Listening on http://localhost:${config.port}`);
+    // Express 5 calls this callback with an error when the port cannot be bound (for
+    // example EADDRINUSE because another dev server is already running), so check it
+    // instead of always printing "Listening".
+    app.listen(config.port, '127.0.0.1', async (error) => {
+      if (error) {
+        console.error(`[genmed-api] Could not listen on port ${config.port}: ${error.code || error.message}`);
+        await closePool().catch(() => {});
+        process.exit(1);
+      }
+      console.log(`[genmed-api] Listening on http://127.0.0.1:${config.port}`);
       console.log('[genmed-api] Database: PostgreSQL (DATABASE_URL)');
     });
   } catch (error) {

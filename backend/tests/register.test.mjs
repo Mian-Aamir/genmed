@@ -59,46 +59,47 @@ test('duplicate email (any letter case) is rejected with 409', async () => {
   assert.equal(n, 1);
 });
 
-test('SECURITY: only patient or doctor roles are accepted; unknown role values are rejected', async () => {
-  // Valid role: doctor
-  const docRes = await api.call('POST', '/api/auth/register', {
-    body: { name: 'Dr Mia Patel', email: 'mia@example.com', password: 'SecurePass2026', role: 'doctor' },
-  });
-  assert.equal(docRes.status, 201);
-  assert.equal(docRes.data.user.role, 'doctor');
-  const { rows: [dr] } = await api.query("SELECT role FROM users WHERE lower(email) = lower('mia@example.com')");
-  assert.equal(dr.role, 'doctor');
+test('SECURITY: public sign-up always creates a patient; any client-sent role is ignored', async () => {
+  // Own server instance so these sign-ups have their own rate-limit budget (10 per window).
+  // resetDb:false / poolOwner:false — shares the outer api's database and pool.
+  const local = await startServer({ sampleData: false, resetDb: false, poolOwner: false });
+  try {
+    // role "doctor" and role "admin" (privilege escalation attempts) -> patient.
+    const escalation = [['doctor', 'mia@example.com'], ['admin', 'mallory.admin@example.com']];
+    for (const [role, email] of escalation) {
+      const res = await local.call('POST', '/api/auth/register', {
+        body: { name: 'Mallory Test', email, password: 'SecurePass2026', role },
+      });
+      assert.equal(res.status, 201, `role=${role}`);
+      assert.equal(res.data.user.role, 'patient', `API response for role=${role}`);
+      assert.equal(jwt.decode(res.data.token).role, 'patient', `JWT for role=${role}`);
+      const { rows: [row] } = await local.query('SELECT role FROM users WHERE id = $1', [res.data.user.id]);
+      assert.equal(row.role, 'patient', `database row for role=${role}`);
 
-  // Valid role: patient
-  const patRes = await api.call('POST', '/api/auth/register', {
-    body: { name: 'Ali Raza', email: 'aliraza@example.com', password: 'SecurePass2026', role: 'patient' },
-  });
-  assert.equal(patRes.status, 201);
-  assert.equal(patRes.data.user.role, 'patient');
+      // The account really has patient permissions: doctor-only endpoints answer 403.
+      const decide = await local.call('PATCH', '/api/reviews/1', {
+        token: res.data.token, body: { decision: 'reviewed', note: 'x' },
+      });
+      assert.equal(decide.status, 403, `doctor-only endpoint for role=${role}`);
+    }
 
-  // No role field → defaults to patient
-  const defRes = await api.call('POST', '/api/auth/register', {
-    body: { name: 'Zain Farooq', email: 'zainfarooq@example.com', password: 'SecurePass2026' },
-  });
-  assert.equal(defRes.status, 201);
-  assert.equal(defRes.data.user.role, 'patient');
+    // role "patient", an absent role and any other value (wrong type, empty, operator objects)
+    // are all ignored the same way: never a 400 that reveals a role field, always a patient.
+    const otherRoles = [['patient'], [undefined], ['superuser'], [''], [123], [null], [{ $ne: 1 }]];
+    for (let i = 0; i < otherRoles.length; i += 1) {
+      const [role] = otherRoles[i];
+      const body = { name: 'Ali Raza', email: `role${i}@example.com`, password: 'SecurePass2026' };
+      if (role !== undefined) body.role = role;
+      const res = await local.call('POST', '/api/auth/register', { body });
+      assert.equal(res.status, 201, `role=${JSON.stringify(role)}`);
+      assert.equal(res.data.user.role, 'patient', `role=${JSON.stringify(role)}`);
+    }
 
-  // Unknown/invalid roles are rejected with 400 — including null, numbers and empty string.
-  // Only an *absent* role field (undefined) defaults to 'patient'.
-  const invalidRoles = ['admin', 'superuser', 'isAdmin', '', 123, null];
-  for (let i = 0; i < invalidRoles.length; i += 1) {
-    const role = invalidRoles[i];
-    const res = await api.call('POST', '/api/auth/register', {
-      body: { name: 'Mallory Test', email: `badrole${i}@example.com`, password: 'SecurePass2026', role },
-    });
-    assert.equal(res.status, 400, `role=${JSON.stringify(role)} should be rejected`);
+    const { rows: [{ n }] } = await local.query("SELECT COUNT(*)::int AS n FROM users WHERE role <> 'patient'");
+    assert.equal(n, 0, 'sign-up never created a non-patient account');
+  } finally {
+    await local.close();
   }
-
-  // Doctor accounts have the right permissions after login
-  const doctorToken = docRes.data.token;
-  const decide = await api.call('PATCH', '/api/reviews/1', { token: doctorToken, body: { decision: 'reviewed', note: 'x' } });
-  // 404 is acceptable here (no pending review in this suite with sampleData:false)
-  assert.ok([200, 404].includes(decide.status), `expected 200 or 404, got ${decide.status}`);
 });
 
 test('server-side validation of name, email and password policy', async () => {
