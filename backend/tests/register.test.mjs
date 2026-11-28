@@ -10,11 +10,15 @@ after(() => api.close());
 
 const newUser = { name: '  Hamza   Tariq ', email: ' Hamza.Tariq@Example.com ', password: 'Hamza2026Secure' };
 
-test('a fresh database has no accounts or sample records, only the medicine catalogue', () => {
-  assert.equal(api.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
-  assert.equal(api.db.prepare('SELECT COUNT(*) AS n FROM medicine_requests').get().n, 0);
-  assert.equal(api.db.prepare('SELECT COUNT(*) AS n FROM review_requests').get().n, 0);
-  assert.ok(api.db.prepare('SELECT COUNT(*) AS n FROM medicines').get().n > 0);
+test('a fresh database has no accounts or sample records, only the medicine catalogue', async () => {
+  const { rows: [{ n: users    }] } = await api.query('SELECT COUNT(*)::int AS n FROM users');
+  const { rows: [{ n: requests }] } = await api.query('SELECT COUNT(*)::int AS n FROM medicine_requests');
+  const { rows: [{ n: reviews  }] } = await api.query('SELECT COUNT(*)::int AS n FROM review_requests');
+  const { rows: [{ n: meds     }] } = await api.query('SELECT COUNT(*)::int AS n FROM medicines');
+  assert.equal(users,    0);
+  assert.equal(requests, 0);
+  assert.equal(reviews,  0);
+  assert.ok(meds > 0);
 });
 
 test('register creates a patient with a bcrypt hash and logs them in', async () => {
@@ -23,7 +27,9 @@ test('register creates a patient with a bcrypt hash and logs them in', async () 
   assert.deepEqual({ name: res.data.user.name, role: res.data.user.role }, { name: 'Hamza Tariq', role: 'patient' });
   assert.equal(jwt.decode(res.data.token).role, 'patient');
 
-  const row = api.db.prepare('SELECT name, email, role, password_hash FROM users WHERE id = ?').get(res.data.user.id);
+  const { rows: [row] } = await api.query(
+    'SELECT name, email, role, password_hash FROM users WHERE id = $1', [res.data.user.id],
+  );
   assert.equal(row.email, 'hamza.tariq@example.com');
   assert.equal(row.role, 'patient');
   assert.match(row.password_hash, /^\$2[aby]\$/);
@@ -49,18 +55,51 @@ test('duplicate email (any letter case) is rejected with 409', async () => {
   const res = await api.call('POST', '/api/auth/register', { body: { ...newUser, email: 'HAMZA.tariq@EXAMPLE.com' } });
   assert.equal(res.status, 409);
   assert.ok(res.data.errors.email);
-  assert.equal(api.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
+  const { rows: [{ n }] } = await api.query('SELECT COUNT(*)::int AS n FROM users');
+  assert.equal(n, 1);
 });
 
-test('SECURITY: a role sent by the client is ignored; sign-up never creates a doctor', async () => {
-  const res = await api.call('POST', '/api/auth/register', {
-    body: { name: 'Mallory Admin', email: 'mallory@example.com', password: 'Escalate2026Pass', role: 'doctor', isAdmin: true },
-  });
-  assert.equal(res.status, 201);
-  assert.equal(res.data.user.role, 'patient');
-  assert.equal(api.db.prepare('SELECT role FROM users WHERE email = ?').get('mallory@example.com').role, 'patient');
-  const decide = await api.call('PATCH', '/api/reviews/1', { token: res.data.token, body: { decision: 'reviewed', note: 'x' } });
-  assert.equal(decide.status, 403);
+test('SECURITY: public sign-up always creates a patient; any client-sent role is ignored', async () => {
+  // Own server instance so these sign-ups have their own rate-limit budget (10 per window).
+  // resetDb:false / poolOwner:false — shares the outer api's database and pool.
+  const local = await startServer({ sampleData: false, resetDb: false, poolOwner: false });
+  try {
+    // role "doctor" and role "admin" (privilege escalation attempts) -> patient.
+    const escalation = [['doctor', 'mia@example.com'], ['admin', 'mallory.admin@example.com']];
+    for (const [role, email] of escalation) {
+      const res = await local.call('POST', '/api/auth/register', {
+        body: { name: 'Mallory Test', email, password: 'SecurePass2026', role },
+      });
+      assert.equal(res.status, 201, `role=${role}`);
+      assert.equal(res.data.user.role, 'patient', `API response for role=${role}`);
+      assert.equal(jwt.decode(res.data.token).role, 'patient', `JWT for role=${role}`);
+      const { rows: [row] } = await local.query('SELECT role FROM users WHERE id = $1', [res.data.user.id]);
+      assert.equal(row.role, 'patient', `database row for role=${role}`);
+
+      // The account really has patient permissions: doctor-only endpoints answer 403.
+      const decide = await local.call('PATCH', '/api/reviews/1', {
+        token: res.data.token, body: { decision: 'reviewed', note: 'x' },
+      });
+      assert.equal(decide.status, 403, `doctor-only endpoint for role=${role}`);
+    }
+
+    // role "patient", an absent role and any other value (wrong type, empty, operator objects)
+    // are all ignored the same way: never a 400 that reveals a role field, always a patient.
+    const otherRoles = [['patient'], [undefined], ['superuser'], [''], [123], [null], [{ $ne: 1 }]];
+    for (let i = 0; i < otherRoles.length; i += 1) {
+      const [role] = otherRoles[i];
+      const body = { name: 'Ali Raza', email: `role${i}@example.com`, password: 'SecurePass2026' };
+      if (role !== undefined) body.role = role;
+      const res = await local.call('POST', '/api/auth/register', { body });
+      assert.equal(res.status, 201, `role=${JSON.stringify(role)}`);
+      assert.equal(res.data.user.role, 'patient', `role=${JSON.stringify(role)}`);
+    }
+
+    const { rows: [{ n }] } = await local.query("SELECT COUNT(*)::int AS n FROM users WHERE role <> 'patient'");
+    assert.equal(n, 0, 'sign-up never created a non-patient account');
+  } finally {
+    await local.close();
+  }
 });
 
 test('server-side validation of name, email and password policy', async () => {
@@ -88,17 +127,24 @@ test('server-side validation of name, email and password policy', async () => {
 });
 
 test('SQL injection in registration fields is rejected or stored as plain text', async () => {
-  const res = await api.call('POST', '/api/auth/register', { body: { name: "Robert'); DROP TABLE users;--", email: 'bobby@example.com', password: 'Bobby2026Tables' } });
+  const res = await api.call('POST', '/api/auth/register', {
+    body: { name: "Robert'); DROP TABLE users;--", email: 'bobby@example.com', password: 'Bobby2026Tables' },
+  });
   assert.equal(res.status, 400);
-  assert.ok(api.db.prepare('SELECT COUNT(*) AS n FROM users').get().n >= 1, 'users table still exists');
+  const { rows: [{ n }] } = await api.query('SELECT COUNT(*)::int AS n FROM users');
+  assert.ok(n >= 1, 'users table still exists');
 });
 
 test('account creation is rate limited per client address', async () => {
-  const local = await startServer({ sampleData: false });
+  // resetDb:false — bulk emails don't conflict with existing accounts;
+  // poolOwner:false — outer api owns the pool.
+  const local = await startServer({ sampleData: false, resetDb: false, poolOwner: false });
   try {
     let last;
     for (let i = 0; i < 11; i += 1) {
-      last = await local.call('POST', '/api/auth/register', { body: { name: 'Bulk User', email: `bulk${i}@example.com`, password: 'BulkUser2026' } });
+      last = await local.call('POST', '/api/auth/register', {
+        body: { name: 'Bulk User', email: `bulk${i}@example.com`, password: 'BulkUser2026' },
+      });
     }
     assert.equal(last.status, 429);
     assert.ok(Number(last.headers.get('retry-after')) > 0);
@@ -108,9 +154,18 @@ test('account creation is rate limited per client address', async () => {
 });
 
 test('the doctor account is created from .env settings, not from sign-up', async () => {
-  const local = await startServer({ sampleData: false, env: { DOCTOR_NAME: 'Dr Ayesha Raza', DOCTOR_EMAIL: 'Doctor@GenMed.local', DOCTOR_PASSWORD: 'Clinic2026Secure' } });
+  // resetDb:false — builds on the existing DB; ensureDoctorAccount runs for the env provided.
+  const local = await startServer({
+    sampleData: false,
+    resetDb:    false,
+    poolOwner:  false,
+    env: { DOCTOR_NAME: 'Dr Ayesha Raza', DOCTOR_EMAIL: 'Doctor@GenMed.local', DOCTOR_PASSWORD: 'Clinic2026Secure' },
+  });
   try {
-    const row = local.db.prepare('SELECT name, role, password_hash FROM users WHERE email = ?').get('doctor@genmed.local');
+    const { rows: [row] } = await local.query(
+      'SELECT name, role, password_hash FROM users WHERE lower(email) = lower($1)',
+      ['doctor@genmed.local'],
+    );
     assert.equal(row.role, 'doctor');
     assert.match(row.password_hash, /^\$2[aby]\$/);
     const login = await local.call('POST', '/api/auth/login', { body: { email: 'doctor@genmed.local', password: 'Clinic2026Secure' } });

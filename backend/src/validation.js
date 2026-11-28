@@ -39,6 +39,9 @@ export function checkPasswordPolicy(password, email = '') {
   return '';
 }
 
+// SECURITY: Registration never reads or returns a role. Public sign-up always creates a
+// patient (routes/auth.js); doctors are provisioned only from .env at startup. Any extra
+// fields in the body (role, isAdmin, ...) are ignored because only the fields below are read.
 export function validateRegistration(body) {
   const input = isObject(body) ? body : {};
   // Collapse repeated inner spaces so "Ali   Khan" is stored as "Ali Khan".
@@ -52,7 +55,6 @@ export function validateRegistration(body) {
   if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) errors.email = 'Enter a valid email address.';
   const passwordError = checkPasswordPolicy(password, email);
   if (passwordError) errors.password = passwordError;
-  // SECURITY: There is deliberately no "role" field. Any role sent by the client is ignored.
   return result(errors, { name, email, password });
 }
 

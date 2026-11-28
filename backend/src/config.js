@@ -1,8 +1,7 @@
+// Load .env before anything reads process.env (safe to call even when
+// --env-file-if-exists already loaded the file; dotenv never overwrites existing vars).
+import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // SECURITY: The JWT signing secret comes from the environment (.env, never committed).
 // If it is missing we generate a random one for this process instead of using a hardcoded
@@ -19,15 +18,12 @@ const jwt = loadJwtSecret();
 
 export const config = Object.freeze({
   port: Number(process.env.PORT) || 4000,
-  dbFile: process.env.DB_FILE || path.join(backendRoot, 'data', 'genmed.db'),
-  schemaFile: path.join(backendRoot, 'database', 'schema.sql'),
   jwtSecret: jwt.secret,
   jwtSecretGenerated: jwt.generated,
   jwtExpiresIn: '1h',
   jwtIssuer: 'genmed-api',
   jwtAudience: 'genmed-web',
   bcryptRounds: 12,
-  // Allowed browser origin for the Vite dev server. Same-origin requests through the Vite proxy
-  // do not need CORS at all.
+  // Allowed browser origin for the Vite dev server.
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
 });
