@@ -12,8 +12,11 @@ import NotFound from './pages/NotFound';
 import Dashboard from './pages/Dashboard';
 import PatientDashboard from './pages/PatientDashboard';
 import DoctorDashboard from './pages/DoctorDashboard';
-import RequestMedicine from './pages/RequestMedicine';
-import TrackRequests from './pages/TrackRequests';
+// Module 2 pages (RequestMedicine, TrackRequests) are kept in src/pages but no longer routed:
+// patients now ask the doctor from Find medicine and see answers on one page.
+import AskDoctor from './pages/AskDoctor';
+import AdminDashboard from './pages/AdminDashboard';
+import CompanyDashboard from './pages/CompanyDashboard';
 
 export default function App() {
   const { pathname } = useLocation();
@@ -26,10 +29,11 @@ export default function App() {
       '/register': 'Create your account',
       '/search': 'Find medicine alternatives',
       '/dashboard': 'Your dashboard',
-      '/patient': 'Patient dashboard',
+      '/patient': 'My doctor reviews',
+      '/ask-doctor': 'Ask the doctor',
       '/doctor': 'Doctor dashboard',
-      '/request': 'Submit Medicine Request',
-      '/track': 'Track Requests',
+      '/company': 'Pharma company dashboard',
+      '/admin': 'Admin dashboard',
     };
     document.title = `${titles[pathname] || 'Page not found'} | GenMed`;
     main.current?.focus();
@@ -60,19 +64,21 @@ export default function App() {
               <DoctorDashboard />
             </ProtectedRoute>
           } />
-          <Route path="/search" element={
+          {/* Public: the one medicine search, usable without logging in. */}
+          <Route path="/search" element={<Search />} />
+          <Route path="/ask-doctor" element={
             <ProtectedRoute role="patient">
-              <Search />
+              <AskDoctor />
             </ProtectedRoute>
           } />
-          <Route path="/request" element={
-            <ProtectedRoute role="patient">
-              <RequestMedicine />
+          <Route path="/company" element={
+            <ProtectedRoute role="company">
+              <CompanyDashboard />
             </ProtectedRoute>
           } />
-          <Route path="/track" element={
-            <ProtectedRoute role="patient">
-              <TrackRequests />
+          <Route path="/admin" element={
+            <ProtectedRoute role="admin">
+              <AdminDashboard />
             </ProtectedRoute>
           } />
           <Route path="*" element={<NotFound />} />

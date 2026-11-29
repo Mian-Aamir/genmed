@@ -1,11 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { listState, reviewListPath } from '../services/reviewHelpers';
 import { useAuth } from '../context/AuthContext';
 import ReviewSummary from '../components/ReviewSummary';
-import RequestStatusManager from '../components/RequestStatusManager';
 import Icon from '../components/Icon';
+import { Feedback, StateMessage, WorkspaceHeader, WorkspaceTabs } from '../components/Workspace';
+
+// The doctor's three sections. Only "Pending" questions need an answer; once the doctor saves a
+// decision the question moves to "Needs discussion" or "Reviewed". Each section is loaded from
+// the server with GET /api/reviews?status=... (the server checks the doctor role).
+const SECTIONS = [
+  { key: 'pending', label: 'Pending', icon: 'clock', empty: 'No questions are waiting. New questions from patients appear here.', note: 'Questions waiting for your answer, newest first.' },
+  { key: 'discussion', label: 'Needs discussion', icon: 'user', empty: 'No questions are marked "Needs discussion".', note: 'Questions you marked for a discussion with the patient.' },
+  { key: 'reviewed', label: 'Reviewed', icon: 'check', empty: 'No reviewed questions yet.', note: 'Questions you have reviewed.' },
+];
 import { REVIEW_NOTE_MAX, validateReview } from '../services/requestValidation';
 
-function ReviewCard({ request }) {
+function ReviewCard({ request, onSaved }) {
   const { decideReview } = useAuth();
   const [note, setNote] = useState('');
   const [result, setResult] = useState(null);
@@ -29,7 +39,8 @@ function ReviewCard({ request }) {
     setSaving(false);
     setResult(outcome);
     if (outcome.errors) setErrors(outcome.errors);
-    if (outcome.ok) setNote('');
+    if (outcome.ok) { setNote(''); onSaved(`${request.reference}: ${outcome.message}`); }
+    else if (outcome.message && !outcome.errors) onSaved(''); // e.g. 409 already reviewed: reload the queue
   }
   return <article className="dashboard-panel">
     <ReviewSummary request={request} />
@@ -57,27 +68,59 @@ function ReviewCard({ request }) {
 }
 
 export default function DoctorDashboard() {
-  const { user, requests, loadReviews } = useAuth();
-  // Activity 6: always show the latest queue from GET /api/reviews when the page opens.
+  const { user, requests, loadReviews, api } = useAuth();
+  // Activity 6: always show the latest totals from GET /api/reviews when the page opens.
   useEffect(() => { loadReviews(); }, [loadReviews]);
-  const [filter, setFilter] = useState('all');
-  const visible = requests.filter(request => filter === 'all' || request.status === filter);
-  const pending = requests.filter(request => request.status === 'pending').length;
-  return <section className="container dashboard-page">
-    <span className="eyebrow">DOCTOR WORKSPACE</span>
-    <h1>Welcome, {user.name}</h1>
-    <p className="dashboard-intro">Review requests, record decisions, and keep internal notes within your role’s view.</p>
-    <div className="dashboard-actions"><span className="badge">{pending} pending requests</span><span className="badge">{requests.length - pending} completed reviews</span></div>
-    <aside className="safety-note"><Icon name="shield" /><p>A review here is guidance for the patient, not a prescription. Confirm treatment changes through a proper clinical consultation.</p></aside>
-    <div className="filter-row request-section"><h2>Review queue</h2><div className="field">
-      <label htmlFor="review-filter">Filter requests</label>
-      <select id="review-filter" value={filter} onChange={event => setFilter(event.target.value)}>
-        <option value="all">All requests</option><option value="pending">Pending review</option><option value="reviewed">Reviewed</option><option value="discussion">Needs discussion</option>
-      </select>
-    </div></div>
-    <p role="status" className="fine-print">{visible.length} requests shown. Patient contact details are masked.</p>
-    <div className="review-grid">{visible.map(request => <ReviewCard key={request.id} request={request} />)}</div>
-    {!visible.length && <p className="empty-state">No requests in this category.</p>}
-    <RequestStatusManager />
+  const [filter, setFilter] = useState('pending');
+  // Module 1: the visible section is filtered by the server (GET /api/reviews?status=...).
+  const [queue, setQueue] = useState({ status: 'loading', items: [], message: '' });
+  const [saved, setSaved] = useState(null);
+  const fetchQueue = useCallback(signal => api(reviewListPath(filter), { signal }), [api, filter]);
+  const applyQueue = result => {
+    if (result.aborted) return;
+    setQueue({ ...listState(result, 'The review queue could not be loaded.'), items: result.ok ? result.data.requests : [] });
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchQueue(controller.signal).then(applyQueue);
+    return () => controller.abort();
+  }, [fetchQueue]);
+  async function loadQueue() {
+    setQueue(previous => ({ ...previous, status: previous.status === 'ready' ? 'ready' : 'loading' }));
+    applyQueue(await fetchQueue());
+  }
+  function changeFilter(value) {
+    setQueue(previous => ({ ...previous, status: 'loading' }));
+    setSaved(null);
+    setFilter(value);
+  }
+  // After a decision the question leaves "Pending" and is saved in its new section.
+  function onSaved(text) {
+    if (text) setSaved({ ok: true, text });
+    loadQueue();
+    loadReviews();
+  }
+  const visible = queue.items;
+  const count = status => requests.filter(request => request.status === status).length;
+  const tabs = SECTIONS.map(s => ({ key: s.key, label: s.label, icon: s.icon, count: count(s.key) }));
+  const section = SECTIONS.find(s => s.key === filter);
+
+  return <section className="container dashboard-page ws-page">
+    {/* The doctor workspace is only the review queue: patients' "Ask the doctor" questions.
+        (The Module 2 medicine-request status panel, RequestStatusManager, is no longer shown here.) */}
+    <WorkspaceHeader eyebrow="DOCTOR WORKSPACE" title={`Welcome, ${user.name}`} roleLabel="GenMed doctor" icon="shield"
+      intro="Answer patients' questions about switching medicines, record your decision, and keep internal notes within your role’s view." />
+    <h2 className="sr-only">Review queue</h2>
+    <WorkspaceTabs tabs={tabs} active={filter} onChange={changeFilter} label="Review queue sections" />
+    <div className="ws-body">
+      <Feedback result={saved} />
+      <p className="fine-print doctor-section-note">{section.note} Patient contact details are masked.</p>
+      {queue.status === 'loading' && <StateMessage kind="loading" title="Loading questions…" />}
+      {queue.status === 'error' && <StateMessage kind="error" title="Something went wrong" onRetry={() => loadQueue()}>{queue.message}</StateMessage>}
+      {queue.status === 'ready' && (visible.length
+        ? <div className="review-grid">{visible.map(request => <ReviewCard key={`${request.id}-${request.status}`} request={request} onSaved={onSaved} />)}</div>
+        : <StateMessage title={`Nothing in “${section.label}”`}>{section.empty}</StateMessage>)}
+    </div>
+    <aside className="ws-note"><Icon name="shield" size={18} /><p>A review here is guidance for the patient, not a prescription. Confirm treatment changes through a proper clinical consultation.</p></aside>
   </section>;
 }

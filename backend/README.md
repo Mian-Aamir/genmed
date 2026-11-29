@@ -135,3 +135,35 @@ npm test           # 38 API tests against genmed_test (auto-resets before each f
   whether an email has an account).
 - No email verification or password reset.
 - The supporting document from Activity 5 is still validated only in the browser.
+
+## Admin and Pharma company modules
+
+**Roles:** `patient` (self sign-up), `company` (pharma company, self sign-up, works only after admin approval), `doctor` (one account from `.env` at startup), `admin` (created from `.env` with `npm run admin:create`). Doctor and admin can never be created through the website.
+
+**Create the admin:** add `ADMIN_NAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` to `.env`, then run `npm run admin:create`. Put a value in double quotes if it contains `#` or spaces, and the password must not contain the email name. The command prints only the email.
+
+**One public search:** `GET /api/medicines` returns the GenMed catalogue (sample data and admin-added medicines) plus the medicines of approved pharma companies, cheapest first. The frontend groups them by formula, strength, form and pack, and highlights the cheapest option.
+
+| Method | Path | Auth / role | Description |
+|---|---|---|---|
+| POST | `/api/auth/register/company` | none | Pharma company sign-up. Creates status `pending`; no token |
+| GET | `/api/medicines` | none | The one public medicine search (cheapest first) |
+| GET | `/api/admin/overview` | admin | Counts: patients, companies, company medicines, doctor confirmations |
+| GET / PATCH | `/api/admin/companies[/:id]` | admin | List by status; `{action: approve\|reject\|suspend\|reactivate, reason?}` |
+| GET / POST / PUT / DELETE | `/api/admin/medicines[/:id]` | admin | Catalogue CRUD (delete is soft; `POST /:id/restore`) |
+| POST | `/api/admin/medicines/import/preview`, `/import` | admin | CSV price list `{ csv }` (needs a Manufacturer column) |
+| GET | `/api/admin/logs` | admin | Audit log; filters `action, user, from, to, page, pageSize` |
+| GET | `/api/company/me` | approved company | Own company profile |
+| GET / POST / PUT / DELETE | `/api/company/medicines[/:id]` | approved company | Own medicines (manufacturer = the company's name) |
+| POST | `/api/company/medicines/import/preview`, `/import` | approved company | CSV price list `{ csv }`: preview first, then import |
+
+**CSV price list:** a header row, then one medicine per row. The columns are Brand, Formula, Strength, Form, Pack and Price; the admin's file also needs Manufacturer. Common titles such as "Generic Name", "Pack Size" and "MRP" are recognised. Prices are whole rupees ("Rs 1,250" works). The limits are 1 MB and 1000 rows. Re-uploading a list updates prices instead of creating duplicates.
+
+**Security summary:**
+- Role checks on every router.
+- `requireApprovedCompany` re-reads the company status on every request, so a suspended company is locked out at once and its medicines leave the search.
+- Every company query is filtered by the company's own id (IDOR protection); other companies' medicines return 404.
+- The manufacturer of a company medicine is always the company's own name.
+- Imports are parsed and validated on the server twice (at preview and again at import); the preview is never trusted.
+- Only the import endpoints accept a 1 MB body; all others keep a 10 KB limit.
+- Companies never receive patient data, and the audit log never stores passwords or tokens.

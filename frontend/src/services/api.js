@@ -8,13 +8,16 @@ const API_BASE = '/api';
  * Calls the backend and always resolves to { ok, status, data, message }.
  * Network failures and unexpected responses become a friendly message, never an exception.
  */
-export async function apiRequest(path, { method = 'GET', body, token, signal } = {}) {
+export async function apiRequest(path, { method = 'GET', body, token, signal, headers = {} } = {}) {
   let response;
   try {
     response = await fetch(API_BASE + path, {
       method,
       signal,
+      // Same-origin only: the HttpOnly session cookie is never sent to another site.
+      credentials: 'same-origin',
       headers: {
+        ...headers,
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

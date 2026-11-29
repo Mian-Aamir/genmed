@@ -181,9 +181,41 @@ export async function ensureDoctorAccount(env = process.env, rounds = config.bcr
   );
   if (rows.length > 0) return { created: false, reason: 'exists' };
 
+  // GenMed has exactly ONE doctor, who reviews every patient request (like an administrator).
+  // If a doctor with a different email already exists, do not create a second one.
+  const { rows: doctors } = await query("SELECT 1 FROM users WHERE role = 'doctor' LIMIT 1");
+  if (doctors.length > 0) return { created: false, reason: 'another-doctor-exists' };
+
   // SECURITY: Hash before storing; the plaintext password is never written anywhere.
   await query(
     "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,'doctor')",
+    [values.name, values.email, await bcrypt.hash(values.password, rounds)],
+  );
+  return { created: true, email: values.email };
+}
+
+// ---------------------------------------------------------------------------
+// Admin provisioning (Admin module). Run with:  npm run admin:create
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates the admin account from ADMIN_NAME / ADMIN_EMAIL / ADMIN_PASSWORD (in .env).
+ * SECURITY: no password is written in the code; it is read from the environment, checked
+ * against the password policy and stored only as a bcrypt hash. The admin can never be
+ * created through the website.
+ */
+export async function ensureAdminAccount(env = process.env, rounds = config.bcryptRounds) {
+  const { ADMIN_NAME: name = 'GenMed Admin', ADMIN_EMAIL: email, ADMIN_PASSWORD: password } = env;
+  if (!email || !password) return { created: false, reason: 'not-configured' };
+  const { ok, errors, values } = validateRegistration({ name, email, password });
+  if (!ok) throw new Error(`Invalid admin account in .env: ${Object.values(errors).join(' ')}`);
+
+  const { rows } = await query('SELECT role FROM users WHERE lower(email) = lower($1)', [values.email]);
+  if (rows.length && rows[0].role === 'admin') return { created: false, reason: 'exists', email: values.email };
+  if (rows.length) throw new Error('ADMIN_EMAIL already belongs to a non-admin account. Choose another email.');
+
+  await query(
+    "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,'admin')",
     [values.name, values.email, await bcrypt.hash(values.password, rounds)],
   );
   return { created: true, email: values.email };

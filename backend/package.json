@@ -14,6 +14,7 @@
     "db:reset": "node --env-file-if-exists=.env src/scripts/resetDb.js",
     "db:show":  "node --env-file-if-exists=.env src/scripts/showDb.js",
     "db:browse":"node --env-file-if-exists=.env src/scripts/dbBrowser.js",
+    "admin:create": "node --env-file-if-exists=.env src/scripts/createAdmin.js",
     "test":     "node --env-file-if-exists=.env --test --test-concurrency=1 tests/*.test.mjs"
   },
   "dependencies": {

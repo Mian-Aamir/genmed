@@ -104,11 +104,42 @@ export function validateReviewDecision(body) {
   return result(errors, { decision, note });
 }
 
+// Module 1: optional ?status= filter on GET /api/reviews. Absent or "all" means no filter.
+export const REVIEW_STATUSES = Object.freeze(['pending', ...REVIEW_DECISIONS]);
+export function validateReviewStatusFilter(value) {
+  if (value === undefined || value === 'all') return result({}, { status: null });
+  const status = typeof value === 'string' ? value.trim() : '';
+  const errors = {};
+  if (!REVIEW_STATUSES.includes(status)) errors.status = 'Choose a valid status filter.';
+  return result(errors, { status: errors.status ? null : status });
+}
+
 export function validateMedicineId(body) {
   const value = isObject(body) ? body.medicineId : undefined;
   const errors = {};
   if (!Number.isInteger(value) || value < 1 || value > 1_000_000) errors.medicineId = 'Choose a medicine from the sample list.';
   return result(errors, { medicineId: value });
+}
+
+// Module 1 "Ask the doctor": medicineId (the medicine to check), an optional note from the
+// patient (0-500 characters, trimmed, stored as plain text and shown with React escaping) and an
+// optional originalMedicineId (the medicine the doctor prescribed before).
+export const PATIENT_NOTE_MAX = 500;
+export function validateReviewRequest(body) {
+  const input = isObject(body) ? body : {};
+  const base = validateMedicineId(input);
+  const errors = { ...base.errors };
+  const rawNote = input.note === undefined || input.note === null ? '' : input.note;
+  const note = typeof rawNote === 'string' ? rawNote.trim() : '';
+  if (typeof rawNote !== 'string') errors.note = 'The note must be text.';
+  else if (note.length > PATIENT_NOTE_MAX) errors.note = `The note must be ${PATIENT_NOTE_MAX} characters or fewer.`;
+  const original = input.originalMedicineId ?? null;
+  if (original !== null && (!Number.isInteger(original) || original < 1 || original > 1_000_000)) {
+    errors.originalMedicineId = 'Choose the prescribed medicine from the sample list.';
+  } else if (original !== null && original === base.values.medicineId) {
+    errors.originalMedicineId = 'The prescribed medicine must be different from the one you want to check.';
+  }
+  return result(errors, { medicineId: base.values.medicineId, note, originalMedicineId: original });
 }
 
 /** Parses an integer route id such as "12"; returns null for anything else. */
@@ -123,3 +154,94 @@ export function parseReference(value) {
 }
 
 export const formatReference = id => `GM-${id}`;
+
+// ---------------------------------------------------------------------------
+// Admin + Pharma company modules. SECURITY: every field is type-checked, trimmed, length-bounded and
+// matched against an allowlist pattern on the server; unknown fields are never read.
+// ---------------------------------------------------------------------------
+const PHONE_PATTERN = /^\+?[0-9][0-9 -]{6,18}$/;
+const LICENSE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9/-]{3,39}$/;
+const BUSINESS_TEXT = /^[\p{L}0-9][\p{L}0-9 .,'&()/#-]*$/u;
+const CITY_PATTERN = /^\p{L}[\p{L} .'-]*$/u;
+const str = value => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '');
+const textField = (errors, key, value, min, max, pattern, label) => {
+  if (!value) errors[key] = `${label} is required.`;
+  else if (value.length < min || value.length > max) errors[key] = `${label} must be between ${min} and ${max} characters.`;
+  else if (pattern && !pattern.test(value)) errors[key] = `${label} contains characters that are not allowed.`;
+};
+
+export const COMPANY_STATUSES = Object.freeze(['pending', 'approved', 'rejected', 'suspended']);
+
+/** Pharma company sign-up. The account is always created as role 'company', status 'pending'. */
+export function validateCompanyRegistration(body) {
+  const input = isObject(body) ? body : {};
+  const base = validateRegistration({ name: input.contactName, email: input.email, password: input.password });
+  const errors = {};
+  if (base.errors.name) errors.contactName = base.errors.name.replace('Full name', 'Contact person');
+  if (base.errors.email) errors.email = base.errors.email;
+  if (base.errors.password) errors.password = base.errors.password;
+  const values = {
+    contactName: base.values.name, email: base.values.email, password: base.values.password,
+    companyName: str(input.companyName), phone: str(input.phone), address: str(input.address),
+    city: str(input.city), licenseNumber: str(input.licenseNumber).toUpperCase(),
+  };
+  textField(errors, 'companyName', values.companyName, 3, 100, BUSINESS_TEXT, 'Company name');
+  if (!PHONE_PATTERN.test(values.phone)) errors.phone = 'Enter a valid phone number (7-20 digits, spaces or dashes).';
+  textField(errors, 'address', values.address, 5, 200, BUSINESS_TEXT, 'Address');
+  textField(errors, 'city', values.city, 2, 60, CITY_PATTERN, 'City');
+  if (!LICENSE_PATTERN.test(values.licenseNumber)) errors.licenseNumber = 'Enter a valid licence number (4-40 letters, numbers, / or -).';
+  return result(errors, values);
+}
+
+/** Admin approve/reject/suspend. The reason is optional free text (escaped by React on output). */
+export function validateReason(body, max = 300) {
+  const raw = isObject(body) && typeof body.reason === 'string' ? body.reason : '';
+  const reason = raw.trim();
+  const errors = {};
+  if (isObject(body) && body.reason !== undefined && typeof body.reason !== 'string') errors.reason = 'Reason must be text.';
+  else if (reason.length > max) errors.reason = `Reason must be ${max} characters or fewer.`;
+  return result(errors, { reason });
+}
+
+const MEDICINE_TEXT = /^[\p{L}0-9][\p{L}0-9 .,'()/%+&-]*$/u;
+/**
+ * Medicine create/edit/import row (all fields required). For a pharma company the manufacturer
+ * is always the company's own name (options.manufacturer), never a value from the client.
+ */
+export function validateMedicine(body, { manufacturer } = {}) {
+  const input = isObject(body) ? body : {};
+  const values = {
+    brand: str(input.brand), formula: str(input.formula), strength: str(input.strength),
+    form: str(input.form), manufacturer: manufacturer ?? str(input.manufacturer), pack: str(input.pack),
+    price: input.price,
+  };
+  const errors = {};
+  textField(errors, 'brand', values.brand, 2, 80, MEDICINE_TEXT, 'Brand name');
+  textField(errors, 'formula', values.formula, 2, 120, MEDICINE_TEXT, 'Formula');
+  textField(errors, 'strength', values.strength, 1, 40, MEDICINE_TEXT, 'Strength');
+  textField(errors, 'form', values.form, 2, 40, MEDICINE_TEXT, 'Form');
+  textField(errors, 'manufacturer', values.manufacturer, 2, 80, MEDICINE_TEXT, 'Company');
+  textField(errors, 'pack', values.pack, 1, 40, MEDICINE_TEXT, 'Pack size');
+  if (!Number.isInteger(values.price) || values.price < 0 || values.price > 1_000_000) {
+    errors.price = 'Price must be a whole number of rupees between 0 and 1,000,000.';
+  }
+  return result(errors, values);
+}
+
+/** Admin log filters from the query string. Unknown values are refused, never widened. */
+export function validateLogFilters(q, actions) {
+  const input = isObject(q) ? q : {};
+  const errors = {};
+  const pick = key => (typeof input[key] === 'string' ? input[key].trim() : (input[key] === undefined ? '' : null));
+  const action = pick('action'); const user = pick('user'); const from = pick('from'); const to = pick('to');
+  const page = input.page === undefined ? 1 : Number(input.page);
+  const pageSize = input.pageSize === undefined ? 20 : Number(input.pageSize);
+  if (action === null || (action && !actions.includes(action))) errors.action = 'Choose a valid action.';
+  if (user === null || user.length > 254) errors.user = 'User filter must be at most 254 characters.';
+  const date = /^\d{4}-\d{2}-\d{2}$/;
+  if (from === null || (from && (!date.test(from) || Number.isNaN(Date.parse(from))))) errors.from = 'Use a date like 2026-11-28.';
+  if (to === null || (to && (!date.test(to) || Number.isNaN(Date.parse(to))))) errors.to = 'Use a date like 2026-11-28.';
+  if (!Number.isInteger(page) || page < 1 || page > 100_000) errors.page = 'Invalid page.';
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) errors.pageSize = 'Page size must be 1-100.';
+  return result(errors, { action: action || null, user: user || null, from: from || null, to: to || null, page, pageSize });
+}

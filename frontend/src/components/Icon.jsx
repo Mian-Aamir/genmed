@@ -29,6 +29,56 @@ export default function Icon({ name = "cross", size = 22 }) {
         <circle cx="12" cy="12" r="3" />
       </>
     ),
+    // Admin + Pharmacy workspaces.
+    store: (
+      <>
+        <path d="M3 9l1.5-5h15L21 9" />
+        <path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" />
+        <path d="M5 11.5V20h14v-8.5M10 20v-5h4v5" />
+      </>
+    ),
+    user: (
+      <>
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21a8 8 0 0 1 16 0" />
+      </>
+    ),
+    box: (
+      <>
+        <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z" />
+        <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+      </>
+    ),
+    clipboard: (
+      <>
+        <rect x="5" y="4" width="14" height="17" rx="2" />
+        <path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3" />
+      </>
+    ),
+    activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+    grid: (
+      <>
+        <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
+        <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
+        <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
+        <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
+      </>
+    ),
+    plus: <path d="M12 5v14M5 12h14" />,
+    edit: <path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" />,
+    trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
+    clock: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </>
+    ),
+    alert: (
+      <>
+        <path d="M12 3 2 20h20z" />
+        <path d="M12 10v4M12 17h.01" />
+      </>
+    ),
     wallet: (
       <>
         <path d="M4 6h15v14H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13v2M19 10h3v6h-7v-6z" />

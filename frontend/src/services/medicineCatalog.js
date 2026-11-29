@@ -5,8 +5,12 @@ import { useEffect, useState } from 'react';
 import { apiRequest } from './api.js';
 
 // Compare like-for-like packs; a shared formula alone is insufficient.
+// Letter case and spaces are ignored, so "500mg" from one company and "500 mg" from another are
+// compared as the same strength (the server uses the same rule when it keeps only the cheapest).
 export function comparisonKey(item) {
-  return [item.formula, item.strength, item.form, item.pack].join('|');
+  return [item.formula, item.strength, item.form, item.pack]
+    .map(part => String(part ?? '').toLowerCase().replace(/\s+/g, ''))
+    .join('|');
 }
 
 // One request is shared by every component on the page. A successful response is kept for the
