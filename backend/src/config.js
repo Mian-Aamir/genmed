@@ -18,6 +18,7 @@ const jwt = loadJwtSecret();
 
 export const config = Object.freeze({
   port: Number(process.env.PORT) || 4000,
+  host: process.env.HOST || '127.0.0.1',
   jwtSecret: jwt.secret,
   jwtSecretGenerated: jwt.generated,
   jwtExpiresIn: '1h',

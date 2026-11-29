@@ -1,5 +1,5 @@
 import { config } from './config.js';
-import { initSchema, seedMedicines, ensureDoctorAccount, closePool, query } from './db.js';
+import { initSchema, seedMedicines, ensureDoctorAccount, ensureAdminAccount, closePool, query } from './db.js';
 import { createApp } from './app.js';
 
 // AVAILABILITY: Express 5 already forwards rejected promises from async route handlers to
@@ -25,6 +25,11 @@ process.on('unhandledRejection', (reason) => {
       console.warn(`[genmed-api] WARNING: ${doctorCount} doctor accounts exist; GenMed should have exactly one.`);
     }
 
+    const admin = await ensureAdminAccount();
+    if (admin.created) {
+      console.log(`[genmed-api] Admin account created: ${admin.email}`);
+    }
+
     if (config.jwtSecretGenerated) {
       console.warn(
         '[genmed-api] WARNING: JWT_SECRET is not set; using a random secret for this run. '
@@ -44,13 +49,13 @@ process.on('unhandledRejection', (reason) => {
     // Express 5 calls this callback with an error when the port cannot be bound (for
     // example EADDRINUSE because another dev server is already running), so check it
     // instead of always printing "Listening".
-    app.listen(config.port, '127.0.0.1', async (error) => {
+    app.listen(config.port, config.host, async (error) => {
       if (error) {
         console.error(`[genmed-api] Could not listen on port ${config.port}: ${error.code || error.message}`);
         await closePool().catch(() => {});
         process.exit(1);
       }
-      console.log(`[genmed-api] Listening on http://127.0.0.1:${config.port}`);
+      console.log(`[genmed-api] Listening on http://${config.host}:${config.port}`);
       console.log('[genmed-api] Database: PostgreSQL (DATABASE_URL)');
     });
   } catch (error) {

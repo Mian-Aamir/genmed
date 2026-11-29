@@ -24,7 +24,10 @@ export function handlePoolError(error) {
 }
 
 function createPool(connectionString) {
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({
+    connectionString,
+    ...(process.env.DATABASE_SSL === 'true' && { ssl: { rejectUnauthorized: false } }),
+  });
   pool.on('error', handlePoolError);
   return pool;
 }
