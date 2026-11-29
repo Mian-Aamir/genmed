@@ -3,8 +3,15 @@ import SearchBar from "../components/SearchBar";
 import MedicineCard from "../components/MedicineCard";
 import Icon from "../components/Icon";
 import { comparisonKey, useMedicines } from "../services/medicineCatalog";
+import { Link } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { askDoctorPath } from "../services/reviewHelpers";
 
 export default function Search() {
+  // Public page. "Ask the doctor" is shown to visitors and patients; a visitor is asked to log in
+  // first (the protected /ask-doctor route sends them to /login and back).
+  const { user } = useAuth();
+  const canAsk = !user || user.role === "patient";
   // Activity 6: the catalogue comes from GET /api/medicines (SQLite), not a hardcoded list.
   const catalog = useMedicines();
   const { medicines } = catalog;
@@ -84,12 +91,13 @@ export default function Search() {
         <div className="sample-note">
           <Icon name="shield" size={18} />
           <span>
-            Sample data for prototype, real data will come from the DRAP
-            database.
+            One search for every medicine on GenMed: the GenMed catalogue
+            plus medicines listed by approved pharma companies at their DRAP
+            prices. The cheapest option is shown first.
             <br />
             <small>
-              Brand details and prices are illustrative, unverified, and not
-              live DRAP records.
+              Sample catalogue entries are illustrative and not live DRAP
+              records.
             </small>
           </span>
         </div>
@@ -209,6 +217,20 @@ export default function Search() {
                       {group.all[0].pack}
                     </p>
                   </div>
+                  {(() => {
+                    // The cheapest medicine with this exact formula, strength, form and pack.
+                    const cheapest = group.all.find((item) => item.price === group.minimum);
+                    return (
+                      group.all.length > 1 && (
+                        <div className="cheapest-callout">
+                          <span>Cheapest option</span>
+                          <strong>{cheapest.brand}</strong>
+                          <em>PKR {cheapest.price.toLocaleString("en-PK")}</em>
+                          <small>by {cheapest.manufacturer}</small>
+                        </div>
+                      )
+                    );
+                  })()}
                 </div>
                 <p className="comparison-caption">
                   Search matches and same-formulation alternatives. Savings
@@ -228,6 +250,20 @@ export default function Search() {
                         maximum={group.maximum}
                         minimum={group.minimum}
                         matched={group.matchedIds.includes(medicine.id)}
+                        action={canAsk && (
+                          <Link
+                            className="button secondary small full-width"
+                            to={askDoctorPath(
+                              medicine.id,
+                              // The searched medicine is treated as the one the doctor prescribed.
+                              group.matchedIds.includes(medicine.id)
+                                ? null
+                                : group.matchedIds[0],
+                            )}
+                          >
+                            <Icon name="shield" size={17} /> Ask the doctor
+                          </Link>
+                        )}
                       />
                     ))}
                 </div>
@@ -241,7 +277,8 @@ export default function Search() {
             <strong>Your safety comes first</strong>
             <p>
               Always confirm with your doctor or pharmacist before switching
-              medicines. Prices are approximate.
+              medicines. Prices are approximate. Use “Ask the doctor” on any
+              medicine to send your question to the GenMed doctor.
             </p>
             <small>
               Matching ingredients alone do not establish interchangeability.

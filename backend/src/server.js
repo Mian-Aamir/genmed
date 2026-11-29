@@ -13,7 +13,17 @@ process.on('unhandledRejection', (reason) => {
   try {
     await initSchema();
     await seedMedicines();
-    await ensureDoctorAccount();
+    const doctor = await ensureDoctorAccount();
+    if (doctor.reason === 'another-doctor-exists') {
+      console.warn(
+        '[genmed-api] WARNING: DOCTOR_EMAIL in .env does not match the existing doctor account. '
+        + 'GenMed allows only one doctor, so no new doctor was created.',
+      );
+    }
+    const { rows: [{ n: doctorCount }] } = await query("SELECT COUNT(*)::int AS n FROM users WHERE role = 'doctor'");
+    if (doctorCount > 1) {
+      console.warn(`[genmed-api] WARNING: ${doctorCount} doctor accounts exist; GenMed should have exactly one.`);
+    }
 
     if (config.jwtSecretGenerated) {
       console.warn(

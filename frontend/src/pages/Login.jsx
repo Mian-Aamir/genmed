@@ -1,15 +1,20 @@
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { dashboardPath } from '../data/roles';
+import { safeReturnPath } from '../services/reviewHelpers';
 import PasswordInput from '../components/PasswordInput';
 import Icon from '../components/Icon';
 
 export default function Login() {
-  const { user, login, isLocked, remaining } = useAuth();
+  const { user, login, isLocked, remaining, notice } = useAuth();
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
-  if (user) return <Navigate to={dashboardPath(user.role)} replace />;
+  // The page the visitor wanted before logging in (e.g. "Ask the doctor" from Find medicine).
+  // SECURITY: safeReturnPath accepts internal paths only (no open redirect).
+  const returnTo = safeReturnPath(useLocation().state?.from);
+  const askingDoctor = returnTo?.startsWith('/ask-doctor');
+  if (user) return <Navigate to={returnTo || dashboardPath(user.role)} replace />;
 
   async function submit(event) {
     event.preventDefault();
@@ -33,7 +38,8 @@ export default function Login() {
     setSubmitting(true);
     const result = await login(email, password);
     setSubmitting(false);
-    if (!result.ok) setErrors({ form: result.message });
+    // A pending/rejected/suspended pharmacy sees why it cannot log in (and the admin's reason).
+    if (!result.ok) setErrors({ form: result.reason ? `${result.message} Reason: ${result.reason}` : result.message });
     else form.reset();
   }
 
@@ -41,7 +47,7 @@ export default function Login() {
     <aside className="auth-story">
       <span className="eyebrow">GENMED · YOUR ACCOUNT</span>
       <h1>The right tools.<br /><em>For the right role.</em></h1>
-      <p>Patients compare medicine options, submit requests and track their status. Doctors review requests in a separate workspace.</p>
+      <p>Patients compare medicine options and ask the GenMed doctor whether they can switch. The doctor reviews every question in a separate workspace.</p>
       <div className="auth-illustration"><Icon name="shield" size={56} /><div>
         <strong>Role-aware by design.</strong>
         <p>Your account determines your role. Passwords are verified by the GenMed server, never in the browser.</p>
@@ -50,7 +56,10 @@ export default function Login() {
     <div className="auth-card">
       <span className="eyebrow">WELCOME BACK</span>
       <h2>Login to GenMed</h2>
-      <p>New to GenMed? <Link to="/register">Create an account</Link></p>
+      <p>New to GenMed? <Link to="/register" state={returnTo ? { from: returnTo } : undefined}>Create an account</Link></p>
+      {askingDoctor
+        ? <p className="session-notice" role="status">Please log in as a patient to ask the GenMed doctor about this medicine. You will come straight back to your question.</p>
+        : notice && <p className="session-notice" role="status">{notice}</p>}
       <form noValidate onSubmit={submit}>
         <fieldset disabled={remaining > 0 || submitting}>
           <legend className="sr-only">Login details</legend>
@@ -66,9 +75,9 @@ export default function Login() {
           {remaining > 0 ? <p className="field-error">Too many attempts. Try again in {remaining} seconds.</p> : errors.form && <p className="field-error">{errors.form}</p>}
         </div>
       </form>
-      <Link className="button secondary full-width" to="/register">Create a new account</Link>
+      <Link className="button secondary full-width" to="/register" state={returnTo ? { from: returnTo } : undefined}>Create a new account</Link>
       <p className="privacy-note"><Icon name="shield" size={16} /> We collect only what is needed to run your account.</p>
-      <p className="fine-print">Your session is kept in memory only and ends when you log out or close the page.</p>
+      <p className="fine-print">You stay signed in when you refresh the page, for up to 1 hour. Always log out on a shared computer.</p>
     </div>
   </section>;
 }

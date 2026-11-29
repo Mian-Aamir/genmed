@@ -1,6 +1,6 @@
 import Icon from "./Icon";
 
-export default function MedicineCard({ medicine, maximum, minimum, matched }) {
+export default function MedicineCard({ medicine, maximum, minimum, matched, action }) {
   const saving = Math.round(((maximum - medicine.price) / maximum) * 100);
   const best = medicine.price === minimum;
   return (
@@ -42,6 +42,7 @@ export default function MedicineCard({ medicine, maximum, minimum, matched }) {
         </div>
         <span className="field-hint">Sample price</span>
       </div>
+      {action && <div className="card-action">{action}</div>}
     </article>
   );
 }

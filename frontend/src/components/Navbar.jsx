@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import Icon from './Icon';
-import { dashboardPath } from '../data/roles';
+import { dashboardPath, ROLE_LABELS } from '../data/roles';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
@@ -43,20 +43,15 @@ export default function Navbar() {
           aria-label="Main navigation"
         >
           <NavLink to="/" end onClick={close}>Home</NavLink>
+          {/* The one public search: visible to visitors who are not logged in, and to patients. */}
           {(!user || user.role === 'patient') && (
             <NavLink to="/search" onClick={close}>Find medicine</NavLink>
           )}
           {user ? (
             <>
-              <NavLink to={dashboardPath(user.role)} onClick={close}>My dashboard</NavLink>
-              {user.role === 'patient' && (
-                <>
-                  <NavLink to="/request" onClick={close}>Submit Request</NavLink>
-                  <NavLink to="/track" onClick={close}>Track Requests</NavLink>
-                </>
-              )}
+              <NavLink to={dashboardPath(user.role)} onClick={close}>{user.role === 'patient' ? 'My doctor reviews' : 'My dashboard'}</NavLink>
               <span className="welcome">
-                {user.name} · {user.role === 'doctor' ? 'Doctor' : 'Patient'}
+                {user.name} · {ROLE_LABELS[user.role] || 'User'}
               </span>
               <button
                 className="button secondary small"

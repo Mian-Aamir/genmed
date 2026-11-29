@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
 import { startServer } from './helpers.mjs';
+import { ensureDoctorAccount, initSchema } from '../src/db.js';
 
 let api;
 before(async () => { api = await startServer({ sampleData: false }); });
@@ -173,4 +174,40 @@ test('the doctor account is created from .env settings, not from sign-up', async
   } finally {
     await local.close();
   }
+});
+
+test('SINGLE DOCTOR: a different DOCTOR_EMAIL never creates a second doctor, and the database blocks one', async () => {
+  // Runs after the .env doctor test above, so exactly one doctor exists now.
+  const { rows: [{ n: before }] } = await api.query("SELECT COUNT(*)::int AS n FROM users WHERE role = 'doctor'");
+  assert.equal(before, 1);
+
+  const result = await ensureDoctorAccount(
+    { DOCTOR_NAME: 'Dr Second', DOCTOR_EMAIL: 'second.doctor@genmed.local', DOCTOR_PASSWORD: 'Clinic2026Second' }, 4,
+  );
+  assert.deepEqual(result, { created: false, reason: 'another-doctor-exists' });
+
+  // Even a direct INSERT (bypassing the app) is refused by the partial unique index.
+  await assert.rejects(
+    api.query("INSERT INTO users (name, email, password_hash, role) VALUES ('Dr Third', 'third@genmed.local', 'x', 'doctor')"),
+    error => error.code === '23505',
+  );
+  const { rows: [{ n: afterCount }] } = await api.query("SELECT COUNT(*)::int AS n FROM users WHERE role = 'doctor'");
+  assert.equal(afterCount, 1);
+});
+
+test('SINGLE DOCTOR: the guarded index is skipped (no error, no data loss) on a database that still has two doctors', async () => {
+  await api.query('DROP INDEX idx_users_single_doctor');
+  const { rows: [extra] } = await api.query(
+    "INSERT INTO users (name, email, password_hash, role) VALUES ('Dr Legacy', 'legacy.doctor@genmed.local', 'x', 'doctor') RETURNING id",
+  );
+  await initSchema(); // must not throw
+  const { rows: [{ n }] } = await api.query("SELECT COUNT(*)::int AS n FROM users WHERE role = 'doctor'");
+  assert.equal(n, 2, 'existing rows are kept');
+  const { rows: idx } = await api.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_users_single_doctor'");
+  assert.equal(idx.length, 0, 'index waits until only one doctor remains');
+
+  await api.query('DELETE FROM users WHERE id = $1', [extra.id]);
+  await initSchema();
+  const { rows: idxAfter } = await api.query("SELECT 1 FROM pg_indexes WHERE indexname = 'idx_users_single_doctor'");
+  assert.equal(idxAfter.length, 1, 'index is created once one doctor remains');
 });

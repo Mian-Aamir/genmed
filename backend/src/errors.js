@@ -19,6 +19,8 @@ export function errorHandler(error, _req, res, _next) {
   if (error instanceof HttpError) {
     const body = { ok: false, message: error.message };
     if (error.details)    body.errors     = error.details;
+    // Safe, route-chosen extra fields (e.g. a pharma company's approval status at login).
+    if (error.extra)      Object.assign(body, error.extra);
     if (error.retryAfter) res.set('Retry-After', String(error.retryAfter));
     return res.status(error.status).json(body);
   }
